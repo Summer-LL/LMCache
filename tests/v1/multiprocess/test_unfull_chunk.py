@@ -529,6 +529,32 @@ def test_reregister_with_smaller_chunk_does_not_hit_an_old_unfull_chunk() -> Non
         ctx.close()
 
 
+def test_inline_lookup_consumes_result_and_releases_locks(
+    lookup_module: tuple[LookupModule, StorageManager, TokenHasher],
+) -> None:
+    module, storage, hasher = lookup_module
+    tokens = list(range(CHUNK_SIZE))
+    _write(storage, _chunk_keys(hasher, tokens, 1), is_temporary=True)
+    key = replace(_key(tokens, 0, CHUNK_SIZE, "inline"), return_lookup_hit_tokens=True)
+    assert module.lookup(key, tp_size=1) == CHUNK_SIZE
+    assert module.query_prefetch_status(key.request_id) == 0
+    module.free_lookup_locks(key, tp_size=1)
+    assert module.lookup(replace(key, request_id="miss"), tp_size=1) == 0
+
+
+def test_pending_inline_lookup_remains_queryable(
+    lookup_module: tuple[LookupModule, StorageManager, TokenHasher],
+) -> None:
+    module, storage, hasher = lookup_module
+    tokens = list(range(CHUNK_SIZE))
+    _write(storage, _chunk_keys(hasher, tokens, 1), is_temporary=False)
+    key = replace(_key(tokens, 0, CHUNK_SIZE, "pending"), return_lookup_hit_tokens=True)
+    with mock.patch.object(storage, "query_prefetch_status", return_value=None):
+        assert module.lookup(key, tp_size=1) is None
+    assert module.query_prefetch_status(key.request_id) == CHUNK_SIZE
+    module.free_lookup_locks(key, tp_size=1)
+
+
 def test_lookup_hits_the_unfull_chunk_and_free_deletes_a_temporary_one(
     lookup_module,
 ):

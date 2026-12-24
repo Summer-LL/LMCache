@@ -143,7 +143,19 @@ class RequestClient(Protocol):
     ) -> MessagingFuture[tuple[bytes, bool]]: ...
 
     @rpc_method
-    def lookup(self, key: IPCCacheServerKey, tp_size: int) -> MessagingFuture[None]: ...
+    def lookup(
+        self, key: IPCCacheServerKey, tp_size: int
+    ) -> MessagingFuture[int | None]:
+        """Submit a lookup, optionally consuming a ready result.
+
+        Args:
+            key: Request key. Set return_lookup_hit_tokens to accept a result.
+            tp_size: Legacy tensor parallel size.
+
+        Returns:
+            A future yielding hit tokens (including zero) or None to poll.
+        """
+        ...
 
     @rpc_method
     def query_prefetch_status(self, request_id: str) -> MessagingFuture[int | None]: ...

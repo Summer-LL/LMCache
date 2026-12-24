@@ -102,6 +102,9 @@ class IPCCacheServerKey:
     # instead of token_bytes. Defaulted, so payloads without it decode to b"".
     chunk_hashes: bytes = b""
 
+    # Only clients that consume a ready LOOKUP reply can skip the status RPC.
+    return_lookup_hit_tokens: bool = field(default=False, compare=False)
+
     # Duplicated from ObjectKey — cannot import ObjectKey here due to
     # circular dependency (api.py imports IPCCacheServerKey).
     _SALT_FORBIDDEN_CHARS = frozenset("@/\\\x00")

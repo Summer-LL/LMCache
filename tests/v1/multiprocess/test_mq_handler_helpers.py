@@ -192,7 +192,7 @@ def retrieve_handler(
 # ==============================================================================
 
 
-def lookup_handler(key: KeyType, tp_size: int) -> None:
+def lookup_handler(key: KeyType, tp_size: int) -> int | None:
     """
     Dummy handler for LOOKUP requests.
 
@@ -208,6 +208,7 @@ def lookup_handler(key: KeyType, tp_size: int) -> None:
     # For testing, we just validate the input
     assert isinstance(key, KeyType), f"Expected key to be KeyType, got {type(key)}"
     assert isinstance(tp_size, int), f"Expected tp_size to be int, got {type(tp_size)}"
+    return None
 
 
 # ==============================================================================

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 # Standard
+from dataclasses import replace
 from typing import Any
 import json
 import time
@@ -109,18 +110,21 @@ def _send_lookup(
     client: RequestClient,
     key: IPCCacheServerKey,
     tp_size: int = 1,
-) -> bool:
+) -> tuple[bool, int | None]:
     """LOOKUP — submit a prefix lookup.
 
     The server reserves one read lock per chunk per rank that shares the
     object (``EngineGroupInfo.tp_replicas``); each reader's RETRIEVE
     releases one. ``tp_size`` is a legacy wire field the server ignores.
 
-    The server-side handler returns ``None`` (void) on success, so
-    we only distinguish RPC timeout from a completed call.
+    Return whether the RPC completed and the optional inline hit token count.
+    A successful empty reply needs a status query, including on older servers.
     """
+    key = replace(key, return_lookup_hit_tokens=True)
     result = _wait_for_result(client.lookup(key, tp_size))
-    return result is not _TIMEOUT
+    if result is _TIMEOUT:
+        return False, None
+    return True, result
 
 
 def _poll_prefetch_status(

@@ -873,7 +873,7 @@ class TestLookupProtocol:
         try:
             client = self._make_client(router.endpoint)
             key = _make_key((1, 9906, 9906), request_id="req-void")
-            assert _send_lookup(client, key) is True
+            assert _send_lookup(client, key) == (True, None)
             client.close()
         finally:
             router.stop()
@@ -1138,6 +1138,7 @@ class TestClientMultiWorker:
         tp_size: int,
         transfer_mode: str = "lmcache_driven",
         client_index: int = 0,
+        inline_hit: int | None = None,
     ) -> tuple[
         list[tuple[str, tuple[Any, ...]]],
         list[tuple[Any, ...]],
@@ -1171,7 +1172,8 @@ class TestClientMultiWorker:
         class FakeClient:
             def lookup(self, *payloads: Any) -> SimpleNamespace:
                 request_calls.append(("lookup", payloads))
-                return SimpleNamespace(result=lambda timeout=None: None)
+                reply = inline_hit if payloads[0].return_lookup_hit_tokens else None
+                return SimpleNamespace(result=lambda timeout=None: reply)
 
             def query_prefetch_status(self, *payloads: Any) -> SimpleNamespace:
                 request_calls.append(("query_prefetch_status", payloads))
@@ -1472,6 +1474,16 @@ class TestClientMultiWorker:
             "LOOKUP payload tp_size must equal simulated tp "
             "(is_mla=%s, tp=%d, got=%s)" % (is_mla, tp, lookups[0][1][1])
         )
+
+    @pytest.mark.parametrize("hit", [0, 32])
+    def test_inline_lookup_skips_status(
+        self, monkeypatch: pytest.MonkeyPatch, hit: int
+    ) -> None:
+        calls, _, (lookup, _, _) = self._run(
+            monkeypatch, is_mla=False, tp_size=1, inline_hit=hit
+        )
+        assert lookup.is_full_hit == (hit == 32)
+        assert all(name != "query_prefetch_status" for name, _ in calls)
 
 
 class _ExportedEvent:

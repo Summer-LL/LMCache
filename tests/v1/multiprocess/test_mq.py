@@ -833,10 +833,11 @@ def test_unregistered_operation_returns_remote_error() -> None:
 def test_blocking_handler_value_error_returns_remote_error() -> None:
     """A rejected request must fail promptly without poisoning later requests."""
 
-    def lookup_with_tag_validation(key: IPCCacheServerKey, tp_size: int) -> None:
+    def lookup_with_tag_validation(key: IPCCacheServerKey, tp_size: int) -> int | None:
         """Validate request tags before starting lookup work."""
         del tp_size
         get_request_tags(key.request_configs)
+        return None
 
     server_url = f"tcp://127.0.0.1:{_unused_tcp_port()}"
     context = zmq.Context.instance()

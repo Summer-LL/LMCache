@@ -346,7 +346,10 @@ class ServerBenchClient:
             world_size=self._kv_world_size,
         )
         started_at = time.monotonic()
-        if not _send_lookup(req_client, lookup_key, tp_size=len(self._workers)):
+        completed, hit_tokens = _send_lookup(
+            req_client, lookup_key, tp_size=len(self._workers)
+        )
+        if not completed:
             latency_ms = (time.monotonic() - started_at) * 1000
             self._log(
                 "  [seq %d/%s] LOOKUP timeout"
@@ -359,7 +362,8 @@ class ServerBenchClient:
                 error="timeout",
             )
 
-        hit_tokens = _poll_prefetch_status(req_client, lookup_key.request_id)
+        if hit_tokens is None:
+            hit_tokens = _poll_prefetch_status(req_client, lookup_key.request_id)
         hit_chunks = 0 if hit_tokens is None else hit_tokens // self._chunk_size
         latency_ms = (time.monotonic() - started_at) * 1000
         self._log(

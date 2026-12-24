@@ -3,10 +3,10 @@
 `LMCacheMPSchedulerAdapter` turns each vLLM request's lookup into one
 `LookupState` (`lmcache/integration/vllm/mp_lookup_state.py`). The object owns
 the whole exchange with every LMCache server: LOOKUP, QUERY_PREFETCH_STATUS
-until the prefetch finishes, aggregation of the per-server hits, and release of
+when needed, aggregation of the per-server hits, and release of
 tail locks the request will never retrieve. RPC completions drive it through
-future done-callbacks, so a QUERY_PREFETCH_STATUS goes out the moment its
-server acks, not one scheduler step later.
+future done-callbacks, so an empty LOOKUP reply triggers the first
+QUERY_PREFETCH_STATUS immediately.
 
 ## Adapter surface
 
@@ -22,6 +22,13 @@ adapter marks them unhealthy. Health events and the per-request dict are
 touched only on the scheduler thread.
 
 ## Per-server state machine
+
+The connector sets `return_lookup_hit_tokens` on its lookup key. A server
+with a ready result consumes it once, records the session's read locks and
+returns the hit token count in LOOKUP. An integer (including zero) goes
+directly to RESOLVED. An empty reply from an older server or an unfinished
+prefetch starts the status exchange below. Clients omitting the flag always
+get an empty acknowledgement and consume their result via the status RPC.
 
 Each server runs its own chain; no server waits for another's ack.
 

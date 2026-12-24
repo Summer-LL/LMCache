@@ -293,7 +293,7 @@ class LookupModule(DiscoverableModule):
         self,
         key: IPCCacheServerKey,
         tp_size: int,
-    ) -> None:
+    ) -> int | None:
         """Submit a prefix lookup.
 
         Hashes the key, submits a prefetch task to the storage manager,
@@ -307,6 +307,10 @@ class LookupModule(DiscoverableModule):
         Args:
             key: Cache key with request_id embedded.
             tp_size: Legacy wire field; ignored (kept for payload arity).
+
+        Returns:
+            Hit tokens, including zero, if the caller accepts an inline result
+            and the job is ready. Otherwise None, leaving the job for polling.
 
         Raises:
             ValueError: If ``key`` carries chunk hashes while cache events
@@ -335,8 +339,9 @@ class LookupModule(DiscoverableModule):
                 model_name,
                 world_size,
             )
-            self._register_empty_prefetch_job(key, early_exit_reason="no_gpu_context")
-            return
+            return self._register_empty_prefetch_job(
+                key, early_exit_reason="no_gpu_context"
+            )
 
         chunk_size = self._ctx.layout_desc_registry.get_chunk_size(
             model_name, world_size
@@ -350,12 +355,11 @@ class LookupModule(DiscoverableModule):
         # on: the empty job below probes the tail stored inside chunk 0. An
         # aligned end (0 here) asks for no tail, so it returns now.
         if not chunk_hashes and key.end % chunk_size == 0:
-            self._register_empty_prefetch_job(
+            return self._register_empty_prefetch_job(
                 key,
                 chunk_size=chunk_size,
                 early_exit_reason="empty_chunk_hashes",
             )
-            return
 
         # Chunk-aligned tokens submitted for lookup; the full-chunk prefetch
         # and the load policy work on these.
@@ -420,12 +424,11 @@ class LookupModule(DiscoverableModule):
                 model_name,
                 world_size,
             )
-            self._register_empty_prefetch_job(
+            return self._register_empty_prefetch_job(
                 key,
                 chunk_size=chunk_size,
                 early_exit_reason="no_group_layout_descs",
             )
-            return
 
         if not self._load_policy.should_load(
             KVLoadContext(
@@ -440,7 +443,7 @@ class LookupModule(DiscoverableModule):
             # and no read lock is taken, so the engine has nothing to release.
             # requested_tokens stays non-zero so hit-rate metrics count the
             # declined tokens as unserved.
-            self._register_empty_prefetch_job(
+            return self._register_empty_prefetch_job(
                 key,
                 requested_tokens=looked_up_tokens,
                 chunk_size=chunk_size,
@@ -449,7 +452,6 @@ class LookupModule(DiscoverableModule):
                 engine_covered_chunks=start_chunk,
                 early_exit_reason="load_policy_recompute",
             )
-            return
 
         # Keep the covered prefix's recency without locking or prefetching
         # it. After the load policy, so a declined lookup leaves no trace.
@@ -474,7 +476,7 @@ class LookupModule(DiscoverableModule):
             # Every full chunk is engine-covered, or there is none: nothing to
             # lock or prefetch. The empty job still reports the covered prefix
             # as the hit and probes the unfull chunk after it.
-            self._register_empty_prefetch_job(
+            return self._register_empty_prefetch_job(
                 key,
                 requested_tokens=probed_tokens,
                 chunk_size=chunk_size,
@@ -484,7 +486,6 @@ class LookupModule(DiscoverableModule):
                 engine_covered_chunks=start_chunk,
                 probe_unfull_chunk=True,
             )
-            return
 
         # The prefetch can commit chunks to L1 that this server's engine never
         # stored: copies loaded from a shared L2 or a P2P peer. Bind their
@@ -532,7 +533,8 @@ class LookupModule(DiscoverableModule):
             spec,
             external_request_id=key.request_id,
         )
-        self._register_prefetch_job(
+        return self._register_prefetch_job(
+            key,
             _PrefetchJob(
                 handle=handle,
                 row_windows=tuple(row.sliding_window_size for row in spec.key_groups),
@@ -552,7 +554,7 @@ class LookupModule(DiscoverableModule):
                 model_name=model_name,
                 cache_salt=key.cache_salt,
                 unfull_chunk_lookup_key=key,
-            )
+            ),
         )
 
     @request_handler(HandlerType.BLOCKING)
@@ -829,9 +831,15 @@ class LookupModule(DiscoverableModule):
         )
         return [obj_key for group_keys in per_group for obj_key in group_keys]
 
-    def _register_prefetch_job(self, job: _PrefetchJob) -> None:
+    def _register_prefetch_job(
+        self, key: IPCCacheServerKey, job: _PrefetchJob
+    ) -> int | None:
+        """Register the job and consume a ready result only for opted-in clients."""
         with self._prefetch_job_lock:
             self._prefetch_jobs[job.request_id] = job
+        if key.return_lookup_hit_tokens:
+            return self._consume_prefetch_result(job)
+        return None
 
     def _register_empty_prefetch_job(
         self,
@@ -844,7 +852,7 @@ class LookupModule(DiscoverableModule):
         engine_covered_chunks: int = 0,
         early_exit_reason: str = "",
         probe_unfull_chunk: bool = False,
-    ) -> None:
+    ) -> int | None:
         """Register a job that resolves immediately without a prefetch.
 
         Args:
@@ -864,7 +872,8 @@ class LookupModule(DiscoverableModule):
                 set when every full chunk is engine-covered or the prompt has
                 no full chunk.
         """
-        self._register_prefetch_job(
+        return self._register_prefetch_job(
+            key,
             _PrefetchJob(
                 handle=PrefetchHandle(
                     prefetch_request_id=-1,
@@ -894,7 +903,7 @@ class LookupModule(DiscoverableModule):
                 cache_salt=key.cache_salt,
                 early_exit_reason=early_exit_reason,
                 unfull_chunk_lookup_key=key if probe_unfull_chunk else None,
-            )
+            ),
         )
 
     def _consume_prefetch_result(self, job: _PrefetchJob) -> int | None:

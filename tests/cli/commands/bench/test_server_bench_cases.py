@@ -197,7 +197,9 @@ def run_bench(
         monkeypatch.setattr(RequestClientFactory, "create", MagicMock())
         monkeypatch.setattr(client_module, "_get_chunk_size", lambda _client: 2)
         monkeypatch.setattr(client_module, "KVCacheBuffers", allocate)
-        monkeypatch.setattr(client_module, "_send_lookup", MagicMock(return_value=True))
+        monkeypatch.setattr(
+            client_module, "_send_lookup", MagicMock(return_value=(True, None))
+        )
         monkeypatch.setattr(
             client_module, "_poll_prefetch_status", MagicMock(side_effect=[0, 4])
         )

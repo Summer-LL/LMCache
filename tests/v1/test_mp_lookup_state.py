@@ -68,6 +68,7 @@ class FakeClient:
     def lookup(self, key: IPCCacheServerKey, tp_size: int) -> MessagingFuture[Any]:
         """Return the next prepared LOOKUP future, or a pending one."""
         assert tp_size == 1
+        assert key.return_lookup_hit_tokens
         future = self.next_lookups.popleft() if self.next_lookups else MessagingFuture()
         self.lookups.append(future)
         return future
@@ -156,6 +157,29 @@ def run_bounded(fn: Callable[[], Any], timeout: float = 5.0) -> Any:
     thread.join(timeout)
     assert not thread.is_alive(), "call did not return"
     return results[0]
+
+
+@pytest.mark.parametrize("hit_tokens", [0, TOKENS_PER_CHUNK])
+def test_inline_lookup_resolves_without_status(hit_tokens: int) -> None:
+    state, (client,) = make_state()
+    client.next_lookups.append(ready(hit_tokens))
+    state.submit()
+    assert state.get_result() == hit_tokens
+    assert not client.queries
+
+
+def test_inline_lookup_and_pending_peer_release_excess_locks() -> None:
+    state, (first, second) = make_state(2)
+    state.submit()
+    first.lookups[0].set_result(3 * TOKENS_PER_CHUNK)
+    second.lookups[0].set_result(None)
+    assert state.get_result() is None
+    second.queries[0].set_result(TOKENS_PER_CHUNK)
+    assert state.get_result() == TOKENS_PER_CHUNK
+    assert not first.queries
+    assert [(key.start, key.end) for key in first.frees] == [
+        (TOKENS_PER_CHUNK, 3 * TOKENS_PER_CHUNK)
+    ]
 
 
 def test_each_server_is_queried_after_its_own_ack() -> None:

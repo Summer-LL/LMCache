@@ -19,7 +19,7 @@ from lmcache.v1.transport.request_client import RequestClient
 logger = init_logger(__name__)
 
 _QueryPrefetchStatusFuture = MessagingFuture[int | None]
-_RpcFuture = MessagingFuture[None] | _QueryPrefetchStatusFuture
+_RpcFuture = MessagingFuture[int | None]
 
 
 class _Phase(enum.Enum):
@@ -70,9 +70,9 @@ class LookupState:
     """One request's lookup on every LMCache server, from LOOKUP to the
     matched token count.
 
-    Each server runs its own chain: LOOKUP, then QUERY_PREFETCH_STATUS as soon
-    as that server acknowledges the LOOKUP, re-queried while the server answers
-    None. Once every server reports a hit (in tokens; it may end with an
+    Each server can return hit tokens in LOOKUP. An empty acknowledgement
+    starts QUERY_PREFETCH_STATUS, re-queried while the server answers None.
+    Once every server reports a hit (in tokens; it may end with an
     unfull chunk), the result is the minimum across servers; servers that
     reported more get their excess tail locks released.
 
@@ -136,10 +136,11 @@ class LookupState:
     def submit(self) -> None:
         """Send LOOKUP to every server."""
         deadline = time.monotonic() + self._timeout
-        sent_lookups: list[tuple[str, MessagingFuture[None]]] = []
+        sent_lookups: list[tuple[str, MessagingFuture[int | None]]] = []
+        key = replace(self._key, return_lookup_hit_tokens=True)
         with self._lock:
             for url, server in self._servers.items():
-                future = server.client.lookup(self._key, self._tp_size)
+                future = server.client.lookup(key, self._tp_size)
                 server.future = future
                 server.deadline = deadline
                 sent_lookups.append((url, future))
@@ -176,8 +177,8 @@ class LookupState:
                 return url
         return None
 
-    def on_lookup_finished(self, url: str, future: MessagingFuture[None]) -> None:
-        """Handle a completed LOOKUP by querying that server's prefetch status.
+    def on_lookup_finished(self, url: str, future: MessagingFuture[int | None]) -> None:
+        """Resolve an inline hit count or start polling after an empty reply.
 
         A failed LOOKUP is logged and still followed by a QUERY_PREFETCH_STATUS.
         Stale futures and calls after the result is final are ignored.
@@ -313,7 +314,7 @@ class LookupState:
     def _handle_lookup_reply(
         self, url: str, server: _Server, future: _RpcFuture
     ) -> list[tuple[str, _QueryPrefetchStatusFuture]]:
-        """Send QUERY_PREFETCH_STATUS after the LOOKUP; caller holds the lock."""
+        """Resolve a ready result or query status; caller holds the lock."""
         if future.exception_ is not None:
             logger.warning(
                 "LOOKUP for request %s to %s failed: %s; querying its status anyway",
@@ -321,7 +322,11 @@ class LookupState:
                 url,
                 future.exception_,
             )
-
+        else:
+            reply = future.result(timeout=0)
+            if reply is not None:
+                self._resolve_server(server, reply)
+                return []
         return [self._send_query_prefetch_status(url, server)]
 
     def _handle_query_prefetch_status_reply(
@@ -339,10 +344,7 @@ class LookupState:
         else:
             reply = future.result(timeout=0)
             if reply is not None:
-                server.phase = _Phase.RESOLVED
-                server.future = None
-                server.hit_tokens = int(reply)
-                self._maybe_resolve_lookup_result()
+                self._resolve_server(server, reply)
                 return []
 
         if server.scheduler_checked:
@@ -362,6 +364,13 @@ class LookupState:
         server.deadline = time.monotonic() + self._timeout
         server.scheduler_checked = False
         return url, future
+
+    def _resolve_server(self, server: _Server, hit_tokens: int) -> None:
+        """Record the single terminal reply for a server under the state lock."""
+        server.phase = _Phase.RESOLVED
+        server.future = None
+        server.hit_tokens = hit_tokens
+        self._maybe_resolve_lookup_result()
 
     def _maybe_resolve_lookup_result(self) -> None:
         """Finalize the final hit tokens once all the servers have returned

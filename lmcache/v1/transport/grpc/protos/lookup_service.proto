@@ -13,7 +13,10 @@ message LookupRequest {
   int64 tp_size = 2;
 }
 
-message LookupResponse {}
+message LookupResponse {
+  // Absence requests a status poll. Zero is a completed miss.
+  optional int64 hit_tokens = 1;
+}
 
 message QueryPrefetchStatusRequest {
   string request_id = 1;
